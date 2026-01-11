@@ -15,14 +15,13 @@ class Task {
                   VALUES (:title, :minutes, :priority, :expiry, :creator)";
         
         $stmt = $this->conn->prepare($query);
-        
         $stmt->bindParam(':title', $title);
         $stmt->bindParam(':minutes', $estimated_minutes);
         $stmt->bindParam(':priority', $priority);
         $stmt->bindParam(':expiry', $expiry_at);
         $stmt->bindParam(':creator', $created_by);
 
-        if($stmt->execute()) {
+        if ($stmt->execute()) {
             return $this->conn->lastInsertId();
         }
         return false;
@@ -38,13 +37,16 @@ class Task {
         $stmt->execute();
         return $stmt->fetchAll();
     }
-    
+
+    /**
+     * Main board view
+     * Only active or review-pending assignments are attached to tasks.
+     * Rejected & expired assignments are ignored so task returns to pool.
+     */
     public function getBoardData() {
-        // Board should show a single row per task. We select the latest assignment (if any)
-        // plus its latest review decision (if reviewed). This supports returning rejected
-        // tasks back to the pool while preserving assignment/review history.
         $query = "SELECT
-                    t.*, u.name as creator_name,
+                    t.*, 
+                    u.name as creator_name,
                     a.id as assignment_id,
                     a.status as assignment_status,
                     au.name as assignee_name,
@@ -61,17 +63,22 @@ class Task {
                       INNER JOIN (
                           SELECT task_id, MAX(id) AS max_id
                           FROM task_assignments
+                          WHERE status IN ('active','completed','approved')
                           GROUP BY task_id
                       ) la ON la.task_id = a1.task_id AND la.max_id = a1.id
                   ) a ON t.task_id = a.task_id
                   LEFT JOIN users au ON a.user_id = au.user_id
                   LEFT JOIN task_reviews r ON a.id = r.assignment_id
                   ORDER BY t.expiry_at ASC";
+
         $stmt = $this->conn->prepare($query);
         $stmt->execute();
         return $stmt->fetchAll();
     }
 
+    /**
+     * Single task details page
+     */
     public function getDetail($task_id) {
         $query = "SELECT
                     t.task_id,
@@ -95,17 +102,23 @@ class Task {
                     r.reviewed_at
                   FROM " . $this->table_name . " t
                   LEFT JOIN users u ON t.created_by = u.user_id
-                  LEFT JOIN task_assignments a ON t.task_id = a.task_id
+                  LEFT JOIN (
+                      SELECT a1.*
+                      FROM task_assignments a1
+                      INNER JOIN (
+                          SELECT task_id, MAX(id) AS max_id
+                          FROM task_assignments
+                          WHERE status IN ('active','completed','approved')
+                          GROUP BY task_id
+                      ) la ON la.task_id = a1.task_id AND la.max_id = a1.id
+                  ) a ON t.task_id = a.task_id
                   LEFT JOIN users au ON a.user_id = au.user_id
                   LEFT JOIN task_reviews r ON a.id = r.assignment_id
-                  WHERE t.task_id = :task_id
-                  ORDER BY a.id DESC
-                  LIMIT 1";
+                  WHERE t.task_id = :task_id";
 
         $stmt = $this->conn->prepare($query);
         $stmt->bindParam(':task_id', $task_id, PDO::PARAM_INT);
         $stmt->execute();
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        return $row ?: null;
+        return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
     }
 }
